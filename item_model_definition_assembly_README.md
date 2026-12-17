@@ -2,6 +2,8 @@
 
 独立的 Blockbench 插件，注册同名模型格式 `item_model_definition_assembly`，用于**可视化装配** Minecraft Java 版物品模型映射（`assets/<ns>/items/<id>.json`）。
 
+> 对应版本：**0.73.23**（2026-12-17 更新）
+
 > 与之前那个导出插件（`item_model_mapping.js`）是两回事：这个是**模型格式**（可在新建模型/转换项目时选择），那个是一次性转换器。两者共用同一套导出规则（元素 rotation、UV 按纹理 uv 空间换算、负尺寸原样输出、紧凑 JSON 格式）。
 
 ## 命名约定
@@ -9,8 +11,8 @@
 - 插件：**VCS' Modeling Toolbox（VMT）**
 - 模块：**Item Model Definition Assembly（IMDA）**，中文“物品模型定义装配”
 - 格式 id：`item_model_definition_assembly`
-- **`imda_*` 是主键**，项目设置页读新键；`imda_*` 是隐藏兼容别名
-- `Tools → 迁移属性前缀（imda_ → imda_）` 可复制或重命名旧数据
+- **`imda_*` 是主键**，项目设置页读新键；`imm_*` 是隐藏兼容别名
+- `Tools → 迁移属性前缀（imm_ → imda_）` 可复制或重命名旧数据
 
 ## 安装 / 使用
 
@@ -71,7 +73,7 @@
 
 | 属性 | 说明 |
 | --- | --- |
-| `映射类型`（`imda_type`） | `composite`（默认）/ `model` / `range_dispatch` / `condition` / `empty` |
+| `映射类型`（`imda_type`） | `composite`（默认）/ `inline` / `model` / `internal` / `range_dispatch` / `range_dispatch_timeline` / `condition` / `select` / `empty` |
 | `引用模型`（`imda_model`） | 填 Java 版模型 id（如 `sqsp:item/inker/jet_rifle/sac.full`）时，本层输出为该模型的引用；**留空则用本层自己的方块生成模型文件** |
 | `property`（`imda_property`） | `range_dispatch` / `condition` 的属性（如 `minecraft:custom_model_data`、`minecraft:selected`） |
 | `index`（`imda_index`） | `custom_model_data` 的下标 |
@@ -92,6 +94,11 @@
 | `输出 node_name`（`imda_export_node_names`） | 开 | 每个映射文件/装配节点写入 `node_name`，记录来源分组名 |
 | `资源包工程路径`（`imda_pack_path`） | 空 | 合并目标目录（`pack.mcmeta` 所在目录），由「选择资源包工程路径…」写入 |
 | `目标 Minecraft 版本`（`imda_pack_version`） | `26.2` | 决定 `pack.mcmeta` 的格式字段，见上文；在项目设置里直接下拉选择 |
+| `环境光遮蔽`（`imda_ambientocclusion`） | 开 | 取消勾选时导出模型根 `"ambientocclusion": false` |
+| `全物品模型表：黑名单正则`（`imda_all_items_blacklist`） | 空 | 每行一个正则，按资源包内相对路径匹配 |
+| `时间轴 range_dispatch property`（`imda_anim_property`） | `custom_model_data` | 时间轴 range_dispatch 的 property |
+| `hand_animation_on_swap` / `oversized_in_gui` / `swap_animation_scale` | 开 / 关 / 1 | 写到映射根 `model` 的附加字段 |
+| `隐藏当前条件下不可用的分组`（`imda_hide_unavailable`） | 开 | 模拟面板联动 |
 
 ## 模拟输入面板（`视图 → 面板 → 模拟输入`）
 
@@ -228,6 +235,17 @@ Blockbench 5.x 的实现方式有两条，本插件都接上了：
 
 分组**移出分支容器**（拖到根目录或普通父级）后，`[k]` / `⚠` 前缀会自动去掉，不需要手动改名。
 
+**分支编号格式**（`imda_threshold_format`）可用变量：
+
+| 变量 | 含义 |
+| --- | --- |
+| `i` | 分支序号（从 0 起） |
+| `n` | 本分支在上层节点里的编号（`range_dispatch` 下取 threshold；否则按同层分组顺序从 1 起；根级缺省 1） |
+| `f` | 格式所有者所在层的元素数（含自身；分组 / 复调用标签各算 1，普通定位点 0，直属 cube 合并算 1；inline 递归数 cube） |
+| `s` | 格式所有者自己的子项数（不递归） |
+
+支持四则表达式（`i*2` / `10+2i` / `f-n+1` / `(f-n+1)i`）与隐式乘法（`2i` / `ni` / `fs` / `fi`）、字面列表 `0,1,3`、`2:2i`（重复）。例：`f=3` 时 `(f-n+1)i` → 3,2,1。
+
 ## 枢轴归位（`Tools → 枢轴归位…`）
 
 嵌套旋转的分组，`origin` 常常离几何中心很远——表现为旋转/移动工具的手柄飘在远处，Blockbench 自带「枢纽居中」在多层旋转下也会歪。
@@ -265,17 +283,49 @@ Blockbench 5.x 的实现方式有两条，本插件都接上了：
 
 ## 复调用标签
 
-`Tools → 复调用选中的分组`（或分组右键）：在选中分组的**枢轴位置**创建一个 **Locator** 标签（位置/旋转同该分组），属性 `imda_call_target` 指向该分组的 UUID。
+`Tools → 复调用选中的分组`（或分组右键）：在选中分组的**枢轴位置**创建一个 **复调用标签**（自定义元素类型 `imda_call_tag`，继承 Blockbench 的 Locator），属性 `imda_call_target` 指向该分组的 UUID。`Tools → 添加复调用标签` 可在选中分组里建一个空标签再用「编辑复调用标签…」指定目标；旧 Locator 型标签仍兼容。
 
-右键该 Locator 可选「编辑复调用标签…」，修改目标分组或直接填模型 id（写回 `imda_call_target`）；`Tools → 编辑复调用标签…` 同样可用。
+- **影子标签**：属性 `imda_call_shadow`（复选框「位姿变换与源同步（影子标签）」）——勾选时导出 / 实例化忽略标签自身 position/rotation，直接用被引用分组的 origin/rotation（编辑器里标签仍停在原处）；不勾 = 副本标签，用标签自身坐标。
+- `Tools → 生成复调用序列…`：按大纲顺序批量生成复调用标签，**默认影子标签**，命名 `影印 <源分组名>`。
+- `Tools → 实例化选中的复调用标签` / `实例化所有复调用标签`：把标签原位替换为真实分组。
+- `Tools → 更新所有调用`：重读被引用映射缓存并刷新引用 / 复调用节点。
+- 导出时标签会被**替换为目标分组的映射节点**（深拷贝并保留其 `transformation`），并按标签**当前所在结构**重算目标 `range_dispatch` 的 entries 编号（`n`=标签位置编号，`f/s` 取标签所在层与目标自身）；
+- 目标若是 `composite` / `range_dispatch` / `select` / `condition`，其分支结构一并复制；目标几何的模型文件只生成一次，复调用共享同一模型 id；找不到目标或自引用时警告并跳过；标签建议只放在 `composite` / `inline` 分组里。
+- `imda_call_target` 也可以直接写模型 id（如 `sqsp:item/xxx`），导出成对该模型的引用。
 
-导出时标签会被**替换为目标分组的映射节点**（深拷贝并保留其 `transformation`）：
+## 元素字段（发光 / 阴影）
 
-- 目标若是 `composite` / `range_dispatch` / `select` / `condition`，其分支结构一并复制；
-- 目标几何的模型文件只生成一次，复调用共享同一模型 id；
-- 找不到目标或出现自引用时会警告并跳过；标签建议只放在 `composite` / `inline` 分组里。
+- Blockbench 元素属性里的**发光**（`light_emission`，number 0–15）：导出 `element.light_emission`（>0 才输出，clamp 0–15）；导入时读回。
+- `shade`：`cube.shade === false` → 导出 `"shade": false`（默认 true 不输出）。
+- 模型根级 `ambientocclusion`：项目属性「环境光遮蔽」取消勾选 → 模型根写 `"ambientocclusion": false`。
 
-也可以把 `imda_call_target` 直接写成模型 id（如 `sqsp:item/xxx`），导出成对该模型的引用。
+## 规范化结构
+
+`Tools → 规范化结构…`：清理无效 `internal`、把 `composite` 直属 cube 收进 `inline` 子分组，并规范化分组序号与名称（`cleanGroupName()` / `normalizeGroupNumbersAndNames()`）：去不属于当前父级的 `[x]` / `⚠` 前缀 → 清洗名称（`[inline]` 只留在 inline 分组末尾、空名兜底 `group`）→ 按父级「分支编号格式」重算 `imda_threshold` 并刷新 `[x]` 前缀。不重排分支顺序；合并进一条撤销记录。
+
+## 全物品模型表
+
+`Tools → 生成全物品模型表…`：扫描资源包 `assets/*/models/**/*.json` 与 `assets/*/items/**/*.json`，生成一个 `select` 容器（每个路径一个 `model` 分支；`when` 同时含无类型与带类型路径，映射优先）。`property` 可选 `custom_model_data`（+ index）或 `minecraft:component`（component=`minecraft:custom_data`）；黑名单存 `imda_all_items_blacklist`。
+
+## 跳转到引用模型
+
+引用节点（`imda_type: model` 且 `imda_model` 非空）右键 →「跳转到引用的模型进行编辑…」：
+
+- 引用解析：`ns:items/…` → `assets/<ns>/items/….json`；`ns:path` → `assets/<ns>/models/path.json`（缺省 `minecraft`）；
+- **优先**在资源包里找同名 `.bbmodel`（文件名去扩展名 = 引用末段名；多个再按命名空间匹配）→ 命中就打开 bbmodel，否则直接打开对应 `.json`；
+- 跳转时写 `imda_pending_refresh` 标记；**回到本项目**（`select_project` / `finished_loading_project`）时自动执行一次「更新所有调用」并清掉标记。
+
+## 其它 0.70–0.73 变化（速查）
+
+- 0.70.0：复调用标签改为独立元素类型 `imda_call_tag`；Shift 跨层连选（大纲先序表闭区间）。
+- 0.71.0：生成全物品模型表；0.71.1：「清理大纲重复节点」。
+- 0.72.0：「将分组转化为复调用标签…」改为弹窗选一个已存在分组，原位替换为指向它的标签。
+- 0.73.10–0.73.14：引用模型 display 不适配时生成 `{parent, display}` 轻量副本（补 `textures.particle`）；子模型统一放 `models/item/<主文件名>/`；display 只写改过的槽位。
+- 0.73.15–0.73.16：非 IMDA 格式不再改写右键菜单（菜单快照）。
+- 0.73.17–0.73.20：规范化结构；编号格式 `f`/`s`；复调用按当前位置重算编号；`n` 统一从 1 起。
+- 0.73.21–0.73.23：影子标签；`light_emission` / `shade` / `ambientocclusion`；引用跳转 + 待刷新。
+- 其它入口：`Tools → 提取变换` / `应用变换`（跨类型，快捷键 Ctrl+Shift+C / V）、`更新所有调用`、`编辑复调用标签…`、`检查装配结构`。
+
 ## 安装（自动加载）
 
 把 `item_model_definition_assembly.js` 和 `item_model_definition_assembly.about.md` 一起放到：

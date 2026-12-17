@@ -1,16 +1,16 @@
 # 交接文档 — 物品模型映射装配（Blockbench 插件）
 
-> 生成时间：2026-11-07 更新 · 当前版本 **0.73.9**
+> 生成时间：2026-12-17 更新 · 当前版本 **0.73.23**（最新改动记录 0.0.30–0.0.43）
 > 用途：换新会话继续开发前的完整交接。**先读这一份，再动代码。**
 > 注意：0.68.86–0.68.98 的实例化撤销/覆盖改动已全部回退；0.68.113 是基线，0.68.114 修掉「导出阈值被子级格式覆盖」，0.68.115 修掉「实例化后 export=false 导致整条分支不导出」，0.68.116 修掉「撤销不删除新建节点」的 3 处问题，0.68.117 修掉「枢轴归位把方块挪走」并说明 gizmo 位置规则。
 > **调试入口已升级：可用 `_bbcdp.js` 从终端直连软件内 Console + 全部 Blockbench 事件，见 `_BBCDP.md` 与 0.0.2。**
 
 ---
 
-## 0. 当前正在进行的任务（交接时未完成）
+## 0. 交接记录（最新在上）
 
-**状态：0.68.113 已部署，用户验证后仍反馈「选择序列分支时顺序仍变化，且 Console 没有任何输出」。**  
-**代码基线是 `v0.68.105`（其撤销/覆盖来自 0.68.85 的修复链）；0.68.86–0.68.98 不采用。0.68.113 单测 231/231，包含实例化撤销 aspects 与覆盖集成测试。**
+**当前状态：版本 0.73.23（2026-11-16，git tag `v0.73.23`，commit `8ff4fe8`），已部署到 `%APPDATA%\Blockbench\plugins\` 并推送。当前没有交接时未完成的任务；待办见 §4。**
+**0.73.10–0.73.23 的改动见下方 0.0.30–0.0.43。以下 0.0.1–0.0.29 为历史记录（原样保留，文中“当前/待办”等只对当时有效）。**
 
 ### 0.0.1 最新一轮结论（2026-10-27，务必先读）
 
@@ -209,6 +209,98 @@ Blockbench 的方块网格是「`mesh.position = origin`，顶点相对 origin �
 **真机验证（0.69.13）**：`ghost_lock` → 45 组锁 / 70 方块锁 / 50 半透明 / store=5；切 `off` → 全部归 0；重载插件后 `store` 仍是 5，再切 `off` 仍能全清。旧版本留下的 96 个孤立锁已用只读探针清掉（`Project.saved` 保持 `false`）。
 
 单测 289 项（+6）。
+
+### 0.0.43 引用节点右键跳转 & 返回待刷新（0.73.23，2026-11-16）
+
+**需求**：引用节点右键能跳到被引用的模型编辑；跳转留下标记，回到本项目时自动「更新所有调用」一次。
+
+**实现**：
+- 新增 `jumpToReference(group)` + 动作 `imda_jump_reference`（分组右键「跳转到引用的模型进行编辑…」，仅 `imda_type==='model'` 且 `imda_model` 非空）。
+- `referenceTargetFile()`：`ns:items/…` → `assets/<ns>/items/….json`；`ns:path` → `assets/<ns>/models/path.json`（缺省命名空间 `minecraft`）。
+- `findPackBbmodelFor()`：资源包内递归找同名 `.bbmodel`（文件名去扩展名 = 引用末段名；多个同名再比对 `meta.imda_namespace` / `model_identifier` 的命名空间）→ 命中就用 `loadModelFile` 打开 bbmodel，否则直接打开对应 `.json`。
+- 跳转时写项目属性 `imda_pending_refresh`（JSON `{at,ref}`）；`select_project` / `finished_loading_project` 回调里 `runPendingRefreshIfAny()` → 执行 `refreshAllCalls()` 后清标记（只触发一次）。
+- 单测：`_test_sim.js` 410 → **424 项**（引用路径解析、bbmodel 命中、跳转打开、标记只触发一次）。
+
+### 0.0.42 元素 light_emission / shade / ambientocclusion（0.73.22，2026-11-16）
+
+**需求**：Blockbench 元素属性里的「发光」（`light_emission`）与 `shade` 插件导出时丢了。
+
+**实现**：
+- 导出 `compileElement()`：`cube.light_emission`（number，0–15）> 0 时写 `element.light_emission`（clamp 0–15）；`cube.shade === false` → `element.shade = false`（默认 true 不写）。
+- 导入：`el.light_emission` 读回（clamp 0–15）；`el.shade === false` → `cube.shade = false`。
+- 新增项目属性 `imda_ambientocclusion`（默认 true）→ 取消勾选时模型根写 `"ambientocclusion": false`（模型根级字段）。
+- 单测：`_test_sim.js` 405 → **410 项**。
+
+### 0.0.41 复调用标签「影子标签」等（0.73.21，2026-11-16）
+
+- 新增属性 `imda_call_shadow`（复选框「位姿变换与源同步（影子标签）」）：勾选 = 影子标签，导出/实例化忽略标签自身 position/rotation，直接用被引用分组的 origin/rotation（编辑器里标签仍在原处）；不勾 = 副本标签，用自身坐标。
+- `isShadowCallTag()` / `effectiveCallPose(locator, targetGroup)`；`buildCallNode()`、`instantiateCallTags()`、`poseOfNode()` 都走它。
+- 「生成复调用序列」默认产出影子标签，命名 `影印 <源分组名>`（原 `调用 <源>`）。
+- 「应用变换」支持跨类型：分组位姿→复调用标签（只搬 pos/rot，忽略尺寸）；复调用标签位姿→分组（搬 origin/rotation 并平移子树）。
+- 单测：`_test_sim.js` 396 → **405 项**。
+
+### 0.0.40 统一 n 从 1 起（0.73.20，2026-11-16）
+
+- `callSelfNumber()` 改 1-based（父级 range_dispatch 取 threshold；否则 `branchChildNodes(parent).indexOf(locator)+1`），与 `siblingBranchNumber()` 一致。
+- `instantiateCallTags()`：不在中间态调 `syncBranchLabels(created)`；所有标签替换完再对父容器 `sortBranchChildren` + `syncBranchLabels`，新建分组各跑一次。
+- 例：`f=3` 时 `(f-n+1)i` → 3,2,1（导出 / 实例化 / 规范化 三条路径一致）。
+- 单测：`_test_threshold_n.js` 59 → 63 项。
+
+### 0.0.39 复调用标签按当前位置重算 entries 编号（0.73.19，2026-11-16）
+
+- 新增 `Exporter.recomputeCallEntries(clone, group, placeholder)`：深拷贝目标后按目标 `imda_threshold_format`、`n = __imda_call_self_number`、`f/s = callFormatVars(group, placeholder.__imda_call_parent)` 重算每条 entry 阈值并 `sortEntries` 升序。
+- `buildCallNode(locator, selfNumber, parentGroup)` 带 `__imda_call_self_number` / `__imda_call_parent`；新增 `Exporter.callSelfNumber()` / `callFormatVars()` / `sortEntries()`。
+- 修：`[2] sac_slots #3` 下三个复调用目标 `(f-n)i` 原输出 `[0,5][0,4][0,3]` → 应为 `[0,3][0,2][0,1]`。
+- 单测：`_test_threshold_n.js` 51 → 59 项。
+
+### 0.0.38 分支编号格式新增 f / s（0.73.18，2026-11-16）
+
+- `f` = 格式所有者所在层的元素数（含自身）；`s` = 自己子项数（不递归）。
+- 计数：`countLayerItems()`（分组、复调用标签各 1；普通定位点 0；直属 cube 合并 1；inline 递归 cube）/ `countInlineCubes()` / `thresholdFormatVars(owner)`。
+- `evalThreshold(format, index, n, extra={f,s})`；隐式乘法支持 `fs` / `2f` / `fi` 等。
+- 例：`a:{a1:{b1,b2},a2:{},a3:{}}` 的 a1：f=3、s=2 → `f-s` = 1。
+- 单测：`_test_threshold_n.js` 22 → 51 项。
+
+### 0.0.37 「规范化结构」刷新序号与名称（0.73.17，2026-11-16）
+
+- 新增 `cleanGroupName(name, type)`（压空白；`[inline]` 只在 inline 分组上保留一个且固定末尾；空名 `group`）、`normalizeGroupNumbersAndNames()`（stripStrayBranchPrefixes → cleanGroupName → syncAllBranchLabels）、`STRUCTURAL_CONTAINER_NAMES` / `isStructuralContainerName()`（`[sequence]` `[all items]` `[timeline]` 不剥）。
+- `normalizeCompositeCubes()` 之后调用它们；同一 `Undo.finishEdit('规范化结构', …)` 记录。
+- 不重排分支顺序。
+- 单测：`_test_sim.js` 381 → **396 项**。
+
+### 0.0.36 非 IMDA 菜单残留 null 分隔线（0.73.16，2026-11-16）
+
+- 新增 `imdaMenuSnapshots`（WeakMap）保存首个干净菜单快照；`cleanAllImdaMenus(true)` 恢复快照；`cleanImdaMenu()` 剔除 null/undefined；onunload 也恢复。修 0.73.15 遗留（`MenuSeparator` 渲染成 null 占位过滤不掉）。
+
+### 0.0.35 非 IMDA 格式不再改右键菜单（0.73.15，2026-11-16）
+
+- 新增 `cleanImdaMenu()` / `cleanAllImdaMenus()`；`attachGroupMenu()` 开头清理 + `if (!isImdaFormat()) return;`；`attachAnimationTimelineMenu()` 同样门控；onunload 清理所有原型菜单。
+- 单测 +5（菜单格式隔离），`_test_sim.js` → 381 项。
+
+### 0.0.34 display 副本补 textures.particle（0.73.14，2026-11-16）
+
+- 新增 `Exporter.referenceParticleTexture()`：沿源模型 parent 链找第一个真实贴图路径（优先 `textures.particle`）；`unifyReferenceDisplay()` 的副本补 `textures: { particle: ... }`。
+- 单测 +2 → `_test_sim.js` 376 项。
+
+### 0.0.33 子模型名 / display 槽位（0.73.13，2026-11-16）
+
+- `addModel` 名字改 `sanitizePath(hint)`（不再 `stem_` 前缀）；display 副本名 `<源模型最后一段>_display`；载体名 `display`。
+- `desiredDisplay()` 逐槽与 `DEFAULT_DISPLAY` 比（`sameSlotTransform()`）相同则跳过；`imda_display_all_slots` 不再影响输出。
+- 单测 → `_test_sim.js` 374 项。
+
+### 0.0.32 display 副本名去目录段（0.73.12，2026-11-16）
+
+- `unifyReferenceDisplay()` copy 的 base 改 `refLeaf`（`split(':').pop().split('/').pop()`）并去 `/`；`addModel()` 的 `/` 压 `_`。单测 373。
+
+### 0.0.31 子模型目录 models/item/<item_id>/（0.73.11，2026-11-16）
+
+- `Exporter.modelDir()` / `modelRefBase()`：引用前缀 `ns:item/<item_id>/`（item_id 最后一段）；`buildFiles` 模型路径 `assets/<ns>/models/item/<modelDir>/<name>.json`；`createModelFromGroup` 同步。单测 369。
+
+### 0.0.30 引用模型 display 改 parent + display 轻量副本（0.73.10，2026-11-16）
+
+- `unifyReferenceDisplay()` copy 模式输出 `{parent: <源模型 id>, display: <imda 显示参数>}`（不再复制源 elements/textures）。
+- 新增 `effectiveReferenceDisplay()`（沿 parent 链求有效 display）与 `sameDisplay()`（归一化比较）。
+- `readReferenceModel()` 返回 fsmod；overwrite 模式不变。单测 364。
 
 ### 0.0.29 编号格式变量 n 的缺省值 = 同层序号（0.73.9，2026-11-07）
 
@@ -646,7 +738,7 @@ Minecraft Wiki 原文（Items model definition § range_dispatch）：
 | 用途 | 路径 |
 | --- | --- |
 | 插件源码仓库（git） | `C:\Users\Rainbow_\blockbench_item_model_mapping_isolated\` |
-| 主插件文件 | `item_model_definition_assembly.js`（约 1800 行，单文件） |
+| 主插件文件 | `item_model_definition_assembly.js`（约 7400 行，单文件） |
 | 旧导出器插件（参考实现） | `item_model_mapping.js` |
 | 文档 / 说明 | `item_model_definition_assembly_README.md`、`item_model_mapping_README.md`、`CHANGELOG.md` |
 | **安装目录（生效位置）** | `C:\Users\Rainbow_\AppData\Roaming\Blockbench\plugins\item_model_definition_assembly.js` |
@@ -669,7 +761,10 @@ Minecraft Wiki 原文（Items model definition § range_dispatch）：
 | 类型 | 输出结构 |
 | --- | --- |
 | `composite` | `models: [...]`（子分组 + 本层模型） |
-| `model` | `model` + `tints`，可引用 Java 模型（`imm_model`） |
+| `inline` | 同 composite；本组方块就地烘焙成模型（不引用外部） |
+| `model` | `model` + `tints`，可引用 Java 模型（`imda_model`） |
+| `internal` | 内部结构（引用模型内部骨骼，不单独导出） |
+| `range_dispatch_timeline` | 逐帧时间轴（`range_dispatch` 的另一种写法） |
 | `range_dispatch` | `property` / `index` / `scale` / `entries[{threshold, model}]` / `fallback` |
 | `condition` | `property` + `on_true` / `on_false`（**不是 when**） |
 | `select` | `property` / `index` + `cases[{when, model}]` + `fallback` |
@@ -703,7 +798,7 @@ Minecraft Wiki 原文（Items model definition § range_dispatch）：
 问号（description）里写语法与作用。
 
 分支编号：`range_dispatch` 子分组按 outliner 顺序自动编号，导出阈值默认 `0,1,2…`；
-父分组可写**编号格式**：`i` / `2i` / `i*2` / `10+2i` / 字面列表 `0,1,3` / `2:2i`（前缀=重复次数，索引从 1 起 → `2,2,4,4,6,6`）。
+父分组可写**编号格式**（`imda_threshold_format`）：`i`（分支序号）/ `n`（本分支在上层的编号；无上层时=同层序号，1 起）/ `f`（本层元素数，含自身）/ `s`（自己子项数，不递归），例 `i` / `2i` / `10+2i` / `f-n+1` / `(f-n+1)i` / 字面列表 `0,1,3` / `2:2i`（前缀=重复次数，索引从 1 起 → `2,2,4,4,6,6`）；支持隐式乘法（`ni` / `2i` / `fs` / `fi`）。
 确认时会把编号写进子分组名（`[0] xxx`），并幂等去重。
 分组被挪出分支容器（拖到根目录/普通父级）时，`stripStrayBranchPrefixes()` 会自动去掉 `[k]` / `⚠` 前缀（0.41.0）。
 
@@ -767,17 +862,38 @@ Minecraft Wiki 原文（Items model definition § range_dispatch）：
 - `inline`（内联模型）：导出结构等同 composite（本组方块烘焙成模型）；`model` 表示引用 `imm_model`。
 - `Tools → 从分组创建模型…`：`createModelFromGroup()` 用 `createExporter().addModel(cubes, hint)` 烘焙（会自动居中），`formatModel()` 写 `assets/<ns>/models/item/<name>.json`，然后把分组改为 `model` + `imm_model`，并把居中补偿写进隐藏属性 `imm_model_shift`（`buildNode` 的 model 分支会解析它作为 shift，保证外观不变）。
 
-### 2.10 复调用标签（Locator）
+### 2.10 复调用标签（`imda_call_tag`）
 
-- 格式开启 `locators: true`；`Tools / 分组右键 → 复调用选中的分组` 在分组 origin 处创建 Locator，`imm_call_target` = 分组 uuid。
-- 导出：`buildCallNode()` 对分组目标返回占位 `{__imm_call_group}`；`buildMapping()` 结束后 `resolveCallPlaceholders()` 把占位替换为 `groupNodeCache` 里目标节点的深拷贝（保留 transformation），并用 `stripCallPlaceholders()` 去掉克隆体内残留占位（防自引用）。
-- 目标也可以写模型 id（含 `:`）→ 直接输出 `minecraft:model`。
+- 0.70.0 起复调用标签是独立元素类型 `imda_call_tag`（`class CallTag extends Locator`，`ensureCallTagType()`）；旧 Locator + `imda_call_target` 仍被 `isCallTag()` 兼容。「复调用选中的分组」/「添加复调用标签」创建，`imda_call_target` = 分组 uuid（也可直接写模型 id → 输出 `minecraft:model`）。
+- 属性：`imda_call_shadow`（影子标签：位姿与源同步）、`imda_call_overrides`（阈值/属性覆盖）、`imda_call_threshold`/`imda_call_property`/`imda_call_index`/`imda_call_scale`。
+- 导出：`buildCallNode()` 对分组目标返回占位 `{__imda_call_group}`；`resolveCallPlaceholders()` 把占位替换为目标节点深拷贝（保留 transformation），`recomputeCallEntries()` 按标签当前所在结构重算目标 range_dispatch 的 entries 编号（0.73.19）；`stripCallPlaceholders()` 去残留占位（防自引用）。
+- 「生成复调用序列…」按大纲顺序生成标签（默认影子标签，命名 `影印 <源分组名>`）；「实例化选中的复调用标签」把标签原位换成真实分组；「更新所有调用」重读缓存；「把旧复调用标签升级为独立元素…」升级旧标签。
 - 标签只建议放在 composite / inline 分组；其他类型会警告并忽略。
 ---
 
 ## 3. 版本历史（近期，git tag）
 
 ```
+0.73.23 引用节点右键跳转到引用模型（优先同名 bbmodel，否则直接开 json）；跳转打 imda_pending_refresh 标记，回到项目自动「更新所有调用」一次
+0.73.22 元素 light_emission / shade 写进导出（导入读回）；项目属性 imda_ambientocclusion → 模型根 ambientocclusion:false
+0.73.21 复调用标签「影子标签」(imda_call_shadow / effectiveCallPose)；序列默认「影印 源分组名」；应用变换跨类型
+0.73.20 统一 n 从 1 起：callSelfNumber 与 siblingBranchNumber 一致；实例化后置 syncBranchLabels
+0.73.19 复调用标签按标签当前上下文重算目标 entries（recomputeCallEntries / callFormatVars）
+0.73.18 分支编号格式变量 f（同层元素数，含自身）/ s（自身子项数，不递归）
+0.73.17 规范化结构：cleanGroupName + normalizeGroupNumbersAndNames（重算阈值 / 刷新 [x] 前缀 / 名称清洗）
+0.73.16 非 IMDA 残留 null 分隔线：菜单快照 WeakMap 恢复
+0.73.15 非 IMDA 不再改写右键菜单（cleanImdaMenu / isImdaFormat 门控）
+0.73.14 display 副本补 textures.particle（沿 parent 链找真实贴图）
+0.73.13 子模型名去掉主文件名前缀；display 只写改过的槽位（DEFAULT_DISPLAY）
+0.73.12 display 副本名取源模型末段（不带目录），不再嵌套目录
+0.73.11 子模型统一放 models/item/<主文件名>/ 目录（modelDir / modelRefBase）
+0.73.10 display 覆盖改「parent+display」轻量副本（effectiveReferenceDisplay / sameDisplay）
+0.72.0  重设计「将分组转化为复调用标签」（原位替换为指向其它分组的标签）
+0.71.1  修全物品模型表分支跑成根级节点；新增「清理大纲重复节点」
+0.71.0  生成全物品模型表（select 容器 + 扫描全部 models/items）
+0.70.2  文档口径纠正：node_name 是用户要求字段
+0.70.1  range_dispatch property 前缀 / entries 阈值升序；新增 _test_export.js；模拟面板步进
+0.70.0  独立元素类型「复调用标签」(imda_call_tag)；Shift 跨层连选
 0.68.99  基于 0.68.85 的最终尝试：撤销 aspects、去重 init、覆盖强制阈值
 0.68.98  实验：range 子分支 threshold_format 优先（已回退）
 0.68.97  实验：清 threshold_force 继承（已回退）
@@ -991,7 +1107,8 @@ Minecraft Wiki 原文（Items model definition § range_dispatch）：
 $node = 'C:\Users\Rainbow_\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\node\bin\node.exe'
 & $node --check 'C:\Users\Rainbow_\blockbench_item_model_mapping_isolated\item_model_definition_assembly.js'
 & $node 'C:\Users\Rainbow_\blockbench_item_model_mapping_isolated\_test_assembly.js'   # 离线冒烟
-& $node 'C:\Users\Rainbow_\blockbench_item_model_mapping_isolated\_test_sim.js'         # 求值/面板/枢轴/视图/复调用/着色单测（235 项）
+& $node 'C:\Users\Rainbow_\blockbench_item_model_mapping_isolated\_test_sim.js'         # 求值/面板/枢轴/视图/复调用/着色单测（424 项）
+& $node '...\_test_threshold_n.js'   # 分支编号格式（63）; _test_export.js(29); _test_all_items.js(76); _test_convert.js(25); _test_sequence_child.js(44)
 Copy-Item 'C:\Users\Rainbow_\blockbench_item_model_mapping_isolated\item_model_definition_assembly.js' `
   'C:\Users\Rainbow_\AppData\Roaming\Blockbench\plugins\item_model_definition_assembly.js' -Force
 ```
